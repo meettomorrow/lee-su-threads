@@ -56,6 +56,17 @@
   "confirmClear": {
     "message": "確定要清除所有快取的個人檔案嗎？"
   },
+  "rateLimitBannerTitle": {
+    "message": "⏸ 被 Threads 限制查詢"
+  },
+  "rateLimitResumeIn": {
+    "message": "自動查詢將在 $TIME$ 後恢復",
+    "placeholders": {
+      "time": {
+        "content": "$1"
+      }
+    }
+  },
   "rateLimitWarning": {
     "message": "⚠️ 地點查詢太多次，被 Threads 限制了，1 小時內不會自動查詢。此不影響其他功能"
   },

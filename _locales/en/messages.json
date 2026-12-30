@@ -56,6 +56,17 @@
   "confirmClear": {
     "message": "Are you sure you want to clear all cached profiles?"
   },
+  "rateLimitBannerTitle": {
+    "message": "⏸ Rate Limited by Threads"
+  },
+  "rateLimitResumeIn": {
+    "message": "Auto-query will resume in $TIME$",
+    "placeholders": {
+      "time": {
+        "content": "$1"
+      }
+    }
+  },
   "rateLimitWarning": {
     "message": "⚠️ Too many location queries. Rate limited by Threads. Auto-fetch paused for 1 hour. Other features unaffected"
   },

@@ -7,6 +7,8 @@ import { displayProfileInfo, autoFetchProfile } from './postUI.js';
 import { createLocationBadge } from './friendshipsUI.js';
 import { fetchProfileByUserId, updateButtonWithFetchResult } from './profileFetcher.js';
 
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
 /**
  * Shared queue function for both feed and followers
  * @param {string} username - Username to queue
@@ -73,41 +75,48 @@ export async function processFetchQueue(fetchQueue, state, profileCache, fetchDe
 
   state.isFetching = true;
 
-  while (fetchQueue.length > 0) {
-    // Stop processing if user is logged out
-    if (state.isUserLoggedIn === false) {
-      console.log('[Threads Extractor] User logged out. Stopping queue processing.');
-      fetchQueue.length = 0; // Clear the queue
-      break;
+  try {
+    while (fetchQueue.length > 0) {
+      // Stop processing if user is logged out
+      if (state.isUserLoggedIn === false) {
+        console.log('[Threads Extractor] User logged out. Stopping queue processing.');
+        fetchQueue.length = 0; // Clear the queue
+        break;
+      }
+
+      // Check rate limit before each fetch
+      if (Date.now() < state.rateLimitedUntil) {
+        console.log('[Threads Extractor] Rate limit triggered. Stopping queue processing.');
+        break;
+      }
+
+      // Pace by time since the last request, not by queue length, so a post that
+      // scrolls into view right after the queue emptied still waits
+      const waitMs = (state.lastFetchAt || 0) + fetchDelayMs - Date.now();
+      if (waitMs > 0) {
+        await sleep(waitMs);
+        continue; // re-check the gates after waiting
+      }
+
+      const { username, btn } = fetchQueue.shift();
+      console.log(`[Threads Extractor] Processing @${username}, queue length: ${fetchQueue.length}`);
+
+      // Skip if already fetched while in queue
+      if (profileCache.has(username)) {
+        const cached = profileCache.get(username);
+        displayProfileInfo(cached);
+        btn.style.display = 'none';
+        continue;
+      }
+
+      btn.textContent = '⏳';
+      await autoFetchProfile(username, btn, profileCache);
+      state.lastFetchAt = Date.now();
     }
-
-    // Check rate limit before each fetch
-    if (Date.now() < state.rateLimitedUntil) {
-      console.log('[Threads Extractor] Rate limit triggered. Stopping queue processing.');
-      break;
-    }
-
-    const { username, btn } = fetchQueue.shift();
-    console.log(`[Threads Extractor] Processing @${username}, queue length: ${fetchQueue.length}`);
-
-    // Skip if already fetched while in queue
-    if (profileCache.has(username)) {
-      const cached = profileCache.get(username);
-      displayProfileInfo(cached);
-      btn.style.display = 'none';
-      continue;
-    }
-
-    btn.textContent = '⏳';
-    await autoFetchProfile(username, btn, profileCache);
-
-    // Throttle: wait before next fetch
-    if (fetchQueue.length > 0) {
-      await new Promise(r => setTimeout(r, fetchDelayMs));
-    }
+  } finally {
+    // Whatever happens, never leave the queue marked as busy
+    state.isFetching = false;
   }
-
-  state.isFetching = false;
 }
 
 /**
@@ -132,65 +141,71 @@ export async function processFollowersFetchQueue(followersFetchQueue, state, pro
 
   state.isFetchingFollowers = true;
 
-  while (followersFetchQueue.length > 0) {
-    // Stop processing if user is logged out
-    if (state.isUserLoggedIn === false) {
-      console.log('[Threads Extractor] User logged out. Stopping followers queue processing.');
-      followersFetchQueue.length = 0;
-      break;
-    }
-
-    // Check rate limit before each fetch
-    if (Date.now() < state.rateLimitedUntil) {
-      console.log('[Threads Extractor] Rate limit triggered. Stopping followers queue processing.');
-      break;
-    }
-
-    const { username, btn } = followersFetchQueue.shift();
-    console.log(`[Threads Extractor] Processing follower @${username}, queue length: ${followersFetchQueue.length}`);
-
-    // Skip if already fetched while in queue
-    if (profileCache.has(username)) {
-      const cached = profileCache.get(username);
-      // Check if button still exists in DOM
-      if (!btn.parentElement) {
-        continue; // Button was removed, skip
+  try {
+    while (followersFetchQueue.length > 0) {
+      // Stop processing if user is logged out
+      if (state.isUserLoggedIn === false) {
+        console.log('[Threads Extractor] User logged out. Stopping followers queue processing.');
+        followersFetchQueue.length = 0;
+        break;
       }
-      // For followers, replace button with badge
-      if (cached.location) {
-        const badge = await createLocationBadge(cached);
-        btn.parentElement.replaceChild(badge, btn);
-      } else {
-        btn.textContent = '➖';
-        btn.title = 'No location available';
-        btn.disabled = true;
-        btn.style.cursor = 'default';
-        btn.style.opacity = '0.4';
+
+      // Check rate limit before each fetch
+      if (Date.now() < state.rateLimitedUntil) {
+        console.log('[Threads Extractor] Rate limit triggered. Stopping followers queue processing.');
+        break;
       }
-      continue;
+
+      // Same pacing as processFetchQueue
+      const waitMs = (state.lastFollowersFetchAt || 0) + fetchDelayMs - Date.now();
+      if (waitMs > 0) {
+        await sleep(waitMs);
+        continue;
+      }
+
+      const { username, btn } = followersFetchQueue.shift();
+      console.log(`[Threads Extractor] Processing follower @${username}, queue length: ${followersFetchQueue.length}`);
+
+      // Skip if already fetched while in queue
+      if (profileCache.has(username)) {
+        const cached = profileCache.get(username);
+        // Check if button still exists in DOM
+        if (!btn.parentElement) {
+          continue; // Button was removed, skip
+        }
+        // For followers, replace button with badge
+        if (cached.location) {
+          const badge = await createLocationBadge(cached);
+          btn.parentElement?.replaceChild(badge, btn); // may be gone by now
+        } else {
+          btn.textContent = '➖';
+          btn.title = 'No location available';
+          btn.disabled = true;
+          btn.style.cursor = 'default';
+          btn.style.opacity = '0.4';
+        }
+        continue;
+      }
+
+      btn.textContent = '⏳';
+
+      // Get the user ID from the button
+      const userId = btn.getAttribute('data-userid');
+      if (!userId) {
+        btn.textContent = '❓';
+        btn.title = 'User ID not found';
+        continue;
+      }
+
+      // Fetch profile info using shared utility
+      const profileInfo = await fetchProfileByUserId(userId);
+      state.lastFollowersFetchAt = Date.now();
+
+      // Update button with result using shared utility
+      await updateButtonWithFetchResult(btn, username, profileInfo, profileCache, createLocationBadge);
     }
-
-    btn.textContent = '⏳';
-
-    // Get the user ID from the button
-    const userId = btn.getAttribute('data-userid');
-    if (!userId) {
-      btn.textContent = '❓';
-      btn.title = 'User ID not found';
-      continue;
-    }
-
-    // Fetch profile info using shared utility
-    const profileInfo = await fetchProfileByUserId(userId);
-
-    // Update button with result using shared utility
-    await updateButtonWithFetchResult(btn, username, profileInfo, profileCache, createLocationBadge);
-
-    // Throttle: wait before next fetch
-    if (followersFetchQueue.length > 0) {
-      await new Promise(r => setTimeout(r, fetchDelayMs));
-    }
+  } finally {
+    // Whatever happens, never leave the queue marked as busy
+    state.isFetchingFollowers = false;
   }
-
-  state.isFetchingFollowers = false;
 }

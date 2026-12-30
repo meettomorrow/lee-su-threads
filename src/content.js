@@ -3,13 +3,14 @@ import { findPostContainer, detectActiveTab, isUserListContext, findFollowButton
 import { injectLocationUIForUser, createLocationBadge } from './lib/friendshipsUI.js';
 import { displayProfileInfo, autoFetchProfile, createProfileBadge } from './lib/postUI.js';
 import { isSingleUserNotification, findIconElement, extractIconColor } from './lib/notificationDetector.js';
-import { fetchProfileByUserId, getUserIdByUsername, updateButtonWithFetchResult } from './lib/profileFetcher.js';
+import { fetchProfileByUserId, getUserIdByUsername, showFetchFailure } from './lib/profileFetcher.js';
 import { showRateLimitToast, showLoginRequiredBanner } from './lib/notifications.js';
 import { queueFetch, processFetchQueue, processFollowersFetchQueue } from './lib/queueManager.js';
 import { createFeedVisibilityObserver, createFollowersVisibilityObserver } from './lib/autoFetchObservers.js';
 import { isReplyOnlyEnabled, createReplyOnlyTag } from './lib/replyOnlyTag.js';
 import { isLowFollowerReplier } from './lib/replyOnly.js';
 import { createProfileRefresh } from './lib/profileRefresh.js';
+import { createRateLimit } from './lib/rateLimit.js';
 import { hasUsernameChange } from './lib/usernameChange.js';
 import { createUsernameChangeTag, insertUsernameChangeTag } from './lib/usernameChangeTag.js';
 import { polyfillCountryFlagEmojis } from 'country-flag-emoji-polyfill';
@@ -77,6 +78,16 @@ const profileRefresh = createProfileRefresh({
   }
 });
 
+// Pause auto-fetching while Threads is rate limiting us, across tabs and reloads
+const rateLimit = createRateLimit({
+  state,
+  cooldownMs: RATE_LIMIT_COOLDOWN_MS,
+  onCooldownEnd: () => {
+    if (state.autoFetchReady) processFetchQueue(fetchQueue, state, profileCache, FETCH_DELAY_MS);
+    processFollowersFetchQueue(followersFetchQueue, state, profileCache, FETCH_DELAY_MS);
+  }
+});
+
 // Inject the network interceptor script
 function injectScript() {
   const script = document.createElement('script');
@@ -107,7 +118,7 @@ window.addEventListener('threads-profile-extracted', (event) => {
 // Listen for rate limit events
 window.addEventListener('threads-rate-limited', () => {
   console.warn('[Threads Extractor] Rate limited! Pausing auto-fetch for 1 hour.');
-  state.rateLimitedUntil = Date.now() + RATE_LIMIT_COOLDOWN_MS;
+  rateLimit.start();
   showRateLimitToast(RATE_LIMIT_COOLDOWN_MS);
 });
 
@@ -137,10 +148,10 @@ window.addEventListener('message', (event) => {
 
     console.log(`[Threads Extractor] Login state changed: ${state.isUserLoggedIn ? 'LOGGED IN' : 'LOGGED OUT'}`);
 
-    // If user just logged out, clear any pending fetches
+    // If user just logged out, clear any pending fetches. The running queue
+    // resets state.isFetching itself; doing it here could start a second one.
     if (wasLoggedIn === true && state.isUserLoggedIn === false) {
       fetchQueue.length = 0;
-      state.isFetching = false;
     }
 
     // Logged back in: restart the cached-profile queue the login gate stopped
@@ -455,31 +466,20 @@ function addFetchButtons() {
         const checkReplyOnly = !isUserList && await isReplyOnlyEnabled();
         const result = await fetchProfileByUserId(userId, { checkReplyOnly });
 
-        if (result) {
-          if (result._loginRequired) {
-            // Login required - show lock icon and banner
-            btn.textContent = '🔒';
-            btn.title = browserAPI.i18n.getMessage('loginRequired') || 'Login required. Click to learn more.';
-            btn.disabled = false;
-            btn.setAttribute('data-login-required', 'true');
-            // Show banner when user manually clicks button
-            showLoginRequiredBanner();
-          } else {
-            // Profile fetched successfully
-            const profileInfo = profileCache.get(username);
-            if (profileInfo && isUserList) {
-              // For user-list context (activity modals), insert badge here
-              // friendshipsUI handles its own buttons, but we handle activity modal buttons
-              const badge = await createLocationBadge(profileInfo);
-              btn.parentElement.insertBefore(badge, btn);
-              btn.style.display = 'none';
-            }
-            // For post context, displayProfileInfo() handles it
-          }
+        if (showFetchFailure(btn, result)) {
+          // Show banner when user manually clicks button
+          if (result?._loginRequired) showLoginRequiredBanner();
         } else {
-          btn.textContent = '🔄';
-          btn.title = 'Failed to load. Click to retry.';
-          btn.disabled = false;
+          // Profile fetched successfully
+          const profileInfo = profileCache.get(username);
+          if (profileInfo && isUserList) {
+            // For user-list context (activity modals), insert badge here
+            // friendshipsUI handles its own buttons, but we handle activity modal buttons
+            const badge = await createLocationBadge(profileInfo);
+            btn.parentElement?.insertBefore(badge, btn); // row may be gone by now
+            btn.style.display = 'none';
+          }
+          // For post context, displayProfileInfo() handles it
         }
       } else {
         btn.textContent = '❓';
