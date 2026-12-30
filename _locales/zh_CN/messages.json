@@ -53,6 +53,17 @@
   "confirmClear": {
     "message": "确定要清除所有缓存的个人资料吗？"
   },
+  "rateLimitBannerTitle": {
+    "message": "⏸ 被 Threads 限制查询"
+  },
+  "rateLimitResumeIn": {
+    "message": "自动查询将在 $TIME$ 后恢复",
+    "placeholders": {
+      "time": {
+        "content": "$1"
+      }
+    }
+  },
   "rateLimitWarning": {
     "message": "⚠️ 地点查询太多次，被 Threads 限制了，1 小时内不会自动查询。此不影响其他功能"
   },

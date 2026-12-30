@@ -85,9 +85,9 @@ document.addEventListener('DOMContentLoaded', () => {
   // Rate limit handling functions
   function showRateLimitBanner(rateLimitedUntil) {
     const banner = document.getElementById('rateLimitBanner');
-    const countdown = document.getElementById('rateLimitCountdown');
+    const message = document.getElementById('rateLimitMessage');
 
-    if (!banner || !countdown) return;
+    if (!banner || !message) return;
 
     banner.classList.add('visible');
 
@@ -103,22 +103,25 @@ document.addEventListener('DOMContentLoaded', () => {
 
       if (remaining <= 0) {
         hideRateLimitBanner();
-        enableAllToggles();
         return;
       }
 
       const minutes = Math.floor(remaining / 60000);
       const seconds = Math.floor((remaining % 60000) / 1000);
-
-      if (minutes > 0) {
-        countdown.textContent = `${minutes} minute${minutes !== 1 ? 's' : ''}`;
-      } else {
-        countdown.textContent = `${seconds} second${seconds !== 1 ? 's' : ''}`;
-      }
+      const time = `${minutes}:${String(seconds).padStart(2, '0')}`;
+      message.textContent = browserAPI.i18n.getMessage('rateLimitResumeIn', [time]) || `Auto-query will resume in ${time}`;
     };
 
     updateCountdown();
     rateLimitCountdownInterval = setInterval(updateCountdown, 1000);
+  }
+
+  function updateRateLimitBanner(rateLimitedUntil = 0) {
+    if (Date.now() < rateLimitedUntil) {
+      showRateLimitBanner(rateLimitedUntil);
+    } else {
+      hideRateLimitBanner();
+    }
   }
 
   function hideRateLimitBanner() {
@@ -131,18 +134,6 @@ document.addEventListener('DOMContentLoaded', () => {
       clearInterval(rateLimitCountdownInterval);
       rateLimitCountdownInterval = null;
     }
-  }
-
-  function disableAllToggles() {
-    autoQueryToggle.disabled = true;
-    autoQueryFollowersToggle.disabled = true;
-    showFlagsToggle.disabled = true;
-  }
-
-  function enableAllToggles() {
-    autoQueryToggle.disabled = false;
-    autoQueryFollowersToggle.disabled = false;
-    showFlagsToggle.disabled = false;
   }
 
   // Detect if we should use sheet modal for emoji picker
@@ -307,18 +298,15 @@ document.addEventListener('DOMContentLoaded', () => {
     // rate limited, so its toggle can stay available too.
     replyOnlyToggle.checked = result.replyOnlyEnabled !== false;
 
-    // Check if currently rate limited
-    const rateLimitedUntil = result.rateLimitedUntil || 0;
-    if (Date.now() < rateLimitedUntil) {
-      disableAllToggles();
-      showRateLimitBanner(rateLimitedUntil);
-      return;
-    }
-
-    // Set toggles based on stored settings
+    // Every toggle stays usable while rate limited: the rate-limit toast sends
+    // people here to turn auto-query off
     autoQueryToggle.checked = result.autoQueryEnabled !== false;
     autoQueryFollowersToggle.checked = result.autoQueryFollowersEnabled === true;
     showFlagsToggle.checked = result.showFlags !== false;
+
+    // Only ever show it here: a cooldown that started while this was loading
+    // has already been shown by the listener below
+    if (Date.now() < result.rateLimitedUntil) showRateLimitBanner(result.rateLimitedUntil);
   });
 
   // Additional toggle change event listeners
@@ -383,20 +371,10 @@ document.addEventListener('DOMContentLoaded', () => {
   });
 
 
-  // Listen for rate limit events from content script
-  browserAPI.runtime.onMessage.addListener((message) => {
-    if (message.type === 'RATE_LIMITED') {
-      disableAllToggles();
-      // Get the rate limit end time from storage
-      browserAPI.storage.local.get(['rateLimitedUntil']).then((result) => {
-        const rateLimitedUntil = result.rateLimitedUntil || 0;
-        if (Date.now() < rateLimitedUntil) {
-          showRateLimitBanner(rateLimitedUntil);
-        }
-      });
-    } else if (message.type === 'RATE_LIMIT_CLEARED') {
-      enableAllToggles();
-      hideRateLimitBanner();
+  // Follow cooldowns that start while the popup is open (see lib/rateLimit.js)
+  browserAPI.storage.onChanged.addListener((changes, area) => {
+    if (area === 'local' && changes.rateLimitedUntil) {
+      updateRateLimitBanner(changes.rateLimitedUntil.newValue);
     }
   });
 

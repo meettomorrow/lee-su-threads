@@ -5,6 +5,12 @@ const browserAPI = typeof browser !== 'undefined' ? browser : chrome;
 
 // Import version utilities
 import { compareVersions, shouldShowOnboarding } from './lib/versionUtils.js';
+import { createCacheUpdater } from './lib/cacheUpdater.js';
+
+// All writes to these two caches go through their updater, so that
+// overlapping messages can't overwrite each other's changes
+const profileCacheUpdater = createCacheUpdater(browserAPI.storage.local, 'profileCache');
+const userIdCacheUpdater = createCacheUpdater(browserAPI.storage.local, 'userIdCache');
 
 const USER_ID_CACHE_MAX_AGE = 60 * 24 * 60 * 60 * 1000; // 60 days for user ID mapping
 const PROFILE_WITH_LOCATION_MAX_AGE = 21 * 24 * 60 * 60 * 1000; // 21 days for profiles with location
@@ -16,10 +22,9 @@ function handleAsyncMessage(message, sender, sendResponse) {
     console.log('[Threads Extractor] Profile info received:', message.data);
 
     // Store the profile info
-    browserAPI.storage.local.get(['profileCache']).then((result) => {
-      const cache = result.profileCache || {};
-      const username = message.data.username;
-      if (username) {
+    const username = message.data.username;
+    if (username) {
+      profileCacheUpdater.update((cache) => {
         cache[username] = {
           ...message.data,
           // A cached profile updated with replier signals keeps its original
@@ -28,9 +33,8 @@ function handleAsyncMessage(message, sender, sendResponse) {
           // (lib/profileRefresh.js deletes it after a refresh).
           timestamp: message.data.timestamp ?? Date.now()
         };
-        browserAPI.storage.local.set({ profileCache: cache });
-      }
-    });
+      });
+    }
     return false;
   }
 
@@ -56,15 +60,13 @@ function handleAsyncMessage(message, sender, sendResponse) {
   // Store user ID mappings (username -> userId)
   if (message.type === 'STORE_USER_IDS') {
     const userIds = message.data; // { username: userId, ... }
-    browserAPI.storage.local.get(['userIdCache']).then((result) => {
-      const cache = result.userIdCache || {};
+    userIdCacheUpdater.update((cache) => {
       const now = Date.now();
       for (const [username, userId] of Object.entries(userIds)) {
         if (!cache[username]) {
           cache[username] = { userId, timestamp: now };
         }
       }
-      browserAPI.storage.local.set({ userIdCache: cache });
     });
     return false;
   }
@@ -161,8 +163,7 @@ browserAPI.runtime.onStartup.addListener(() => {
   const now = Date.now();
 
   // Clean profile cache with different TTLs based on location data
-  browserAPI.storage.local.get(['profileCache']).then((result) => {
-    const cache = result.profileCache || {};
+  profileCacheUpdater.update((cache) => {
     const cleanedCache = {};
     for (const [username, data] of Object.entries(cache)) {
       // Use different max age depending on whether location exists
@@ -171,18 +172,17 @@ browserAPI.runtime.onStartup.addListener(() => {
         cleanedCache[username] = data;
       }
     }
-    browserAPI.storage.local.set({ profileCache: cleanedCache });
+    return cleanedCache;
   });
 
   // Clean user ID cache (30 days)
-  browserAPI.storage.local.get(['userIdCache']).then((result) => {
-    const cache = result.userIdCache || {};
+  userIdCacheUpdater.update((cache) => {
     const cleanedCache = {};
     for (const [username, data] of Object.entries(cache)) {
       if (now - data.timestamp < USER_ID_CACHE_MAX_AGE) {
         cleanedCache[username] = data;
       }
     }
-    browserAPI.storage.local.set({ userIdCache: cleanedCache });
+    return cleanedCache;
   });
 });

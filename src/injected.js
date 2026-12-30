@@ -1,6 +1,7 @@
 // Injected script to intercept fetch/XHR responses for profile data
 import { parseProfileResponse } from './lib/profileParser.js';
 import { isGraphQLQueryUrl, toUrlString } from './lib/requestUrl.js';
+import { wrapFetch } from './lib/fetchInterceptor.js';
 import {
   MAX_THREADS,
   LOW_FOLLOWER_THRESHOLD,
@@ -247,10 +248,13 @@ function extractUserIds(obj, source = 'unknown') {
 
 // ========== FETCH INTERCEPTOR ==========
 const originalFetch = window.fetch;
-window.fetch = async function(...args) {
-  const url = toUrlString(args[0]); // always a string ('' if unknown)
-  const options = args[1] || {};
+window.fetch = wrapFetch(originalFetch, {
+  onRequest: inspectFetchRequest,
+  onResponseText: inspectFetchResponse
+});
 
+// Returns the GraphQL friendly name, which inspectFetchResponse needs
+function inspectFetchRequest(url, options) {
   // Extract friendly name from headers for GraphQL queries
   let friendlyName = null;
   if (options.headers) {
@@ -284,107 +288,103 @@ window.fetch = async function(...args) {
     logRequest('FETCH', url, options);
   }
 
-  const response = await originalFetch.apply(this, args);
+  return friendlyName;
+}
 
+function inspectFetchResponse(url, text, friendlyName) {
   // Extract user IDs from responses
-  if (url) {
-    try {
-      const clone = response.clone();
-      const text = await clone.text();
-      let jsonStr = text;
-      if (jsonStr.startsWith('for (;;);')) {
-        jsonStr = jsonStr.substring(9);
-      }
-      if (jsonStr.startsWith('{') || jsonStr.startsWith('[')) {
-        const data = JSON.parse(jsonStr);
+  try {
+    let jsonStr = text;
+    if (jsonStr.startsWith('for (;;);')) {
+      jsonStr = jsonStr.substring(9);
+    }
+    if (jsonStr.startsWith('{') || jsonStr.startsWith('[')) {
+      const data = JSON.parse(jsonStr);
 
-        // Special handling for bulk-route-definitions - this is the goldmine!
-        if (url.includes('bulk-route-definitions')) {
-          console.log('%c[Threads Extractor] 🎯 Intercepted bulk-route-definitions!', 'color: #f59e0b; font-weight: bold;');
-          if (data.payload?.payloads) {
-            const beforeCount = userIdMap.size;
-            for (const [routeKey, routeData] of Object.entries(data.payload.payloads)) {
-              // routeKey is like "/@username" (may be unicode escaped)
-              // Decode unicode escapes first
-              let decodedKey = routeKey;
-              try {
-                decodedKey = JSON.parse(`"${routeKey}"`);
-              } catch (e) {}
+      // Special handling for bulk-route-definitions - this is the goldmine!
+      if (url.includes('bulk-route-definitions')) {
+        console.log('%c[Threads Extractor] 🎯 Intercepted bulk-route-definitions!', 'color: #f59e0b; font-weight: bold;');
+        if (data.payload?.payloads) {
+          const beforeCount = userIdMap.size;
+          for (const [routeKey, routeData] of Object.entries(data.payload.payloads)) {
+            // routeKey is like "/@username" (may be unicode escaped)
+            // Decode unicode escapes first
+            let decodedKey = routeKey;
+            try {
+              decodedKey = JSON.parse(`"${routeKey}"`);
+            } catch (e) {}
 
-              const usernameMatch = decodedKey.match(/^\/@([\w.]+)/);
-              if (usernameMatch) {
-                const username = usernameMatch[1];
-                const userId = routeData.result?.exports?.rootView?.props?.user_id
-                            || routeData.result?.exports?.hostableView?.props?.user_id;
-                if (userId) {
-                  addUserId(username, String(userId), 'route');
-                }
+            const usernameMatch = decodedKey.match(/^\/@([\w.]+)/);
+            if (usernameMatch) {
+              const username = usernameMatch[1];
+              const userId = routeData.result?.exports?.rootView?.props?.user_id
+                          || routeData.result?.exports?.hostableView?.props?.user_id;
+              if (userId) {
+                addUserId(username, String(userId), 'route');
               }
             }
-            const afterCount = userIdMap.size;
-            if (afterCount > beforeCount) {
-              console.log(`%c[Threads Extractor] 🎯 bulk-route-definitions: Found ${afterCount - beforeCount} NEW user(s)`, 'color: #22c55e; font-weight: bold;');
-            }
-          } else {
-            console.log('[Threads Extractor] bulk-route-definitions: No payloads found in response');
           }
-        }
-
-        // Special handling for Followers/Following GraphQL queries
-        // Check by friendly name (from headers) or data structure
-        const isFriendshipsQuery = friendlyName === 'BarcelonaFriendshipsDialogUserQuery' ||
-                                   friendlyName === 'BarcelonaFriendshipsFollowersTabQuery' ||
-                                   friendlyName === 'BarcelonaFriendshipsFollowingTabQuery' ||
-                                   url.includes('BarcelonaFriendshipsDialogUserQuery') ||
-                                   url.includes('BarcelonaFriendshipsFollowersTabQuery') ||
-                                   url.includes('BarcelonaFriendshipsFollowingTabQuery');
-
-        if (isGraphQLQueryUrl(url) && isFriendshipsQuery) {
-          console.log('%c[Threads Extractor] 📋 Intercepted Followers/Following dialog!', 'color: #3b82f6; font-weight: bold;');
-          console.log('  Friendly name:', friendlyName);
-
-          // Try multiple possible data structures
-          const edges =
-            data.data?.xdt_text_app_user?.follower_users?.edges ||
-            data.data?.xdt_text_app_user?.following_users?.edges ||
-            data.data?.user?.followers?.edges ||
-            data.data?.user?.following?.edges ||
-            [];
-
-          if (edges.length > 0) {
-            console.log(`%c[Threads Extractor] Found ${edges.length} users in list`, 'color: #3b82f6;');
-            // Dispatch event to content script to handle location injection
-            window.dispatchEvent(new CustomEvent('threads-friendships-list-loaded', {
-              detail: {
-                users: edges.map(edge => ({
-                  pk: edge.node.pk,
-                  username: edge.node.username,
-                  full_name: edge.node.full_name
-                }))
-              }
-            }));
-          } else {
-            console.log('%c[Threads Extractor] ⚠️ Matched followers/following query but no edges found', 'color: #f59e0b;');
-            console.log('Response data structure:', data);
+          const afterCount = userIdMap.size;
+          if (afterCount > beforeCount) {
+            console.log(`%c[Threads Extractor] 🎯 bulk-route-definitions: Found ${afterCount - beforeCount} NEW user(s)`, 'color: #22c55e; font-weight: bold;');
           }
-        }
-
-        if (mayContainReplies(jsonStr)) rememberReplyAuthors(data);
-
-        const beforeCount = userIdMap.size;
-        extractUserIds(data, url);
-        const afterCount = userIdMap.size;
-        if (afterCount > beforeCount) {
-          console.log(`%c[Threads Extractor] 👤 Found ${afterCount - beforeCount} NEW user(s) in response`, 'color: #22c55e; font-weight: bold;');
+        } else {
+          console.log('[Threads Extractor] bulk-route-definitions: No payloads found in response');
         }
       }
-    } catch (e) { /* not JSON */ }
-  }
+
+      // Special handling for Followers/Following GraphQL queries
+      // Check by friendly name (from headers) or data structure
+      const isFriendshipsQuery = friendlyName === 'BarcelonaFriendshipsDialogUserQuery' ||
+                                 friendlyName === 'BarcelonaFriendshipsFollowersTabQuery' ||
+                                 friendlyName === 'BarcelonaFriendshipsFollowingTabQuery' ||
+                                 url.includes('BarcelonaFriendshipsDialogUserQuery') ||
+                                 url.includes('BarcelonaFriendshipsFollowersTabQuery') ||
+                                 url.includes('BarcelonaFriendshipsFollowingTabQuery');
+
+      if (isGraphQLQueryUrl(url) && isFriendshipsQuery) {
+        console.log('%c[Threads Extractor] 📋 Intercepted Followers/Following dialog!', 'color: #3b82f6; font-weight: bold;');
+        console.log('  Friendly name:', friendlyName);
+
+        // Try multiple possible data structures
+        const edges =
+          data.data?.xdt_text_app_user?.follower_users?.edges ||
+          data.data?.xdt_text_app_user?.following_users?.edges ||
+          data.data?.user?.followers?.edges ||
+          data.data?.user?.following?.edges ||
+          [];
+
+        if (edges.length > 0) {
+          console.log(`%c[Threads Extractor] Found ${edges.length} users in list`, 'color: #3b82f6;');
+          // Dispatch event to content script to handle location injection
+          window.dispatchEvent(new CustomEvent('threads-friendships-list-loaded', {
+            detail: {
+              users: edges.map(edge => ({
+                pk: edge.node.pk,
+                username: edge.node.username,
+                full_name: edge.node.full_name
+              }))
+            }
+          }));
+        } else {
+          console.log('%c[Threads Extractor] ⚠️ Matched followers/following query but no edges found', 'color: #f59e0b;');
+          console.log('Response data structure:', data);
+        }
+      }
+
+      if (mayContainReplies(jsonStr)) rememberReplyAuthors(data);
+
+      const beforeCount = userIdMap.size;
+      extractUserIds(data, url);
+      const afterCount = userIdMap.size;
+      if (afterCount > beforeCount) {
+        console.log(`%c[Threads Extractor] 👤 Found ${afterCount - beforeCount} NEW user(s) in response`, 'color: #22c55e; font-weight: bold;');
+      }
+    }
+  } catch (e) { /* not JSON */ }
 
   if (url.includes('about_this_profile_async_action')) {
     try {
-      const clone = response.clone();
-      const text = await clone.text();
       logResponse('FETCH', url, text);
       const profileInfo = parseProfileResponse(text);
       if (profileInfo && profileInfo.username) {
@@ -398,9 +398,7 @@ window.fetch = async function(...args) {
       console.error('[Threads Extractor] Error processing response:', e);
     }
   }
-
-  return response;
-};
+}
 
 // ========== XHR INTERCEPTOR ==========
 const originalXHROpen = XMLHttpRequest.prototype.open;

@@ -53,6 +53,17 @@
   "confirmClear": {
     "message": "모든 캐시된 프로필을 지우시겠습니까?"
   },
+  "rateLimitBannerTitle": {
+    "message": "⏸ Threads에 의해 제한됨"
+  },
+  "rateLimitResumeIn": {
+    "message": "$TIME$ 후에 자동 가져오기를 다시 시작합니다",
+    "placeholders": {
+      "time": {
+        "content": "$1"
+      }
+    }
+  },
   "rateLimitWarning": {
     "message": "⚠️ 위치 조회가 너무 많습니다. Threads에 의해 제한되었습니다. 1시간 동안 자동 가져오기를 일시 중지합니다. 다른 기능에는 영향을 주지 않습니다"
   },

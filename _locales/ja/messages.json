@@ -53,6 +53,17 @@
   "confirmClear": {
     "message": "すべてのキャッシュされたプロフィールをクリアしますか？"
   },
+  "rateLimitBannerTitle": {
+    "message": "⏸ Threadsに制限されました"
+  },
+  "rateLimitResumeIn": {
+    "message": "自動取得は $TIME$ 後に再開します",
+    "placeholders": {
+      "time": {
+        "content": "$1"
+      }
+    }
+  },
   "rateLimitWarning": {
     "message": "⚠️ 地域クエリが多すぎます。Threadsに制限されました。1時間自動取得を休止します。他の機能には影響しません"
   },
